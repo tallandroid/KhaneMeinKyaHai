@@ -1,0 +1,264 @@
+{
+  "meals": [
+    {
+      "date": "2026-03-04",
+      "plan": {
+        "breakfast": {
+          "meal_type": "breakfast",
+          "courses": [
+            {
+              "recipe_name": "Egg-Cheese Sandwich",
+              "description": "A simple and quick sandwich with eggs and cheese",
+              "cuisine_type": "continental",
+              "ingredients": [
+                "bread",
+                "eggs",
+                "cheese",
+                "butter"
+              ],
+              "prep_time": 5,
+              "cook_time": 5,
+              "estimated_calories": 320,
+              "protein_g": 20.0,
+              "carbs_g": 16.0,
+              "fat_g": 19.0,
+              "fiber_g": 2.0,
+              "serving_size": "1 sandwich"
+            },
+            {
+              "recipe_name": "Morning Oats Smoothie",
+              "description": "A refreshing smoothie made with oats, milk, and fruits",
+              "cuisine_type": "north_indian",
+              "ingredients": [
+                "oats",
+                "milk",
+                "banana",
+                "honey"
+              ],
+              "prep_time": 15,
+              "cook_time": 0,
+              "estimated_calories": 287,
+              "protein_g": 11.0,
+              "carbs_g": 40.0,
+              "fat_g": 9.0,
+              "fiber_g": 5.0,
+              "serving_size": "1 glass"
+            }
+          ],
+          "recipe_name": "Egg-Cheese Sandwich + Morning Oats Smoothie",
+          "description": "A simple and quick sandwich with eggs and cheese",
+          "cuisine_type": "continental",
+          "ingredients": [
+            "bread",
+            "eggs",
+            "cheese",
+            "butter",
+            "oats",
+            "milk",
+            "banana",
+            "honey"
+          ],
+          "prep_time": 15,
+          "cook_time": 5,
+          "estimated_calories": 607,
+          "protein_g": 31.0,
+          "carbs_g": 56.0,
+          "fat_g": 28.0,
+          "fiber_g": 7.0,
+          "serving_size": "1 serving"
+        },
+        "post_breakfast": {
+          "meal_type": "post_breakfast",
+          "courses": [
+            {
+              "recipe_name": "Golden Turmeric Latte",
+              "description": "A warm and comforting latte with turmeric and spices",
+              "cuisine_type": "north_indian",
+              "ingredients": [
+                "milk",
+                "turmeric",
+                "ginger",
+                "cardamom",
+                "honey"
+              ],
+              "prep_time": 10,
+              "cook_time": 0,
+              "estimated_calories": 260,
+              "protein_g": 2.0,
+              "carbs_g": 24.0,
+              "fat_g": 17.0,
+              "fiber_g": 1.0,
+              "serving_size": "1 glass"
+            }
+          ],
+          "recipe_name": "Golden Turmeric Latte",
+          "description": "A warm and comforting latte with turmeric and spices",
+          "cuisine_type": "north_indian",
+          "ingredients": [
+            "milk",
+            "turmeric",
+            "ginger",
+            "cardamom",
+            "honey"
+          ],
+          "prep_time": 10,
+          "cook_time": 0,
+          "estimated_calories": 260,
+          "protein_g": 2.0,
+          "carbs_g": 24.0,
+          "fat_g": 17.0,
+          "fiber_g": 1.0,
+          "serving_size": "1 serving"
+        },
+        "lunch": {
+          "meal_type": "lunch",
+          "courses": [
+            {
+              "recipe_name": "Kale & Egg Millet Bowl",
+              "description": "A nutritious bowl with kale, eggs, and millet",
+              "cuisine_type": "north_indian",
+              "ingredients": [
+                "millet",
+                "kale",
+                "eggs",
+                "olive oil",
+                "lemon juice"
+              ],
+              "prep_time": 20,
+              "cook_time": 10,
+              "estimated_calories": 700,
+              "protein_g": 25.0,
+              "carbs_g": 72.0,
+              "fat_g": 35.0,
+              "fiber_g": 10.0,
+              "serving_size": "1 bowl"
+            }
+          ],
+          "recipe_name": "Kale & Egg Millet Bowl",
+          "description": "A nutritious bowl with kale, eggs, and millet",
+          "cuisine_type": "north_indian",
+          "ingredients": [
+            "millet",
+            "kale",
+            "eggs",
+            "olive oil",
+            "lemon juice"
+          ],
+          "prep_time": 20,
+          "cook_time": 10,
+          "estimated_calories": 700,
+          "protein_g": 25.0,
+          "carbs_g": 72.0,
+          "fat_g": 35.0,
+          "fiber_g": 10.0,
+          "serving_size": "1 serving"
+        },
+        "evening_snack": {
+          "meal_type": "evening_snack",
+          "courses": [
+            {
+              "recipe_name": "High-Protein Paneer Kebabs",
+              "description": "Grilled paneer kebabs with a high-protein twist",
+              "cuisine_type": "north_indian",
+              "ingredients": [
+                "paneer",
+                "yogurt",
+                "spices",
+                "herbs"
+              ],
+              "prep_time": 5,
+              "cook_time": 5,
+              "estimated_calories": 360,
+              "protein_g": 18.0,
+              "carbs_g": 30.0,
+              "fat_g": 20.0,
+              "fiber_g": 2.0,
+              "serving_size": "4 kebabs"
+            }
+          ],
+          "recipe_name": "High-Protein Paneer Kebabs",
+          "description": "Grilled paneer kebabs with a high-protein twist",
+          "cuisine_type": "north_indian",
+          "ingredients": [
+            "paneer",
+            "yogurt",
+            "spices",
+            "herbs"
+          ],
+          "prep_time": 5,
+          "cook_time": 5,
+          "estimated_calories": 360,
+          "protein_g": 18.0,
+          "carbs_g": 30.0,
+          "fat_g": 20.0,
+          "fiber_g": 2.0,
+          "serving_size": "1 serving"
+        },
+        "dinner": {
+          "meal_type": "dinner",
+          "courses": [
+            {
+              "recipe_name": "Chicken Tikka Masala with Roti",
+              "description": "A classic Punjabi dish with tender chicken tikka in a creamy tomato sauce served with roti",
+              "cuisine_type": "punjabi",
+              "ingredients": [
+                "chicken",
+                "tomatoes",
+                "cream",
+                "spices",
+                "flour"
+              ],
+              "prep_time": 15,
+              "cook_time": 15,
+              "estimated_calories": 560,
+              "protein_g": 38.0,
+              "carbs_g": 45.0,
+              "fat_g": 20.0,
+              "fiber_g": 3.0,
+              "serving_size": "1 serving"
+            }
+          ],
+          "recipe_name": "Chicken Tikka Masala with Roti",
+          "description": "A classic Punjabi dish with tender chicken tikka in a creamy tomato sauce served with roti",
+          "cuisine_type": "punjabi",
+          "ingredients": [
+            "chicken",
+            "tomatoes",
+            "cream",
+            "spices",
+            "flour"
+          ],
+          "prep_time": 15,
+          "cook_time": 15,
+          "estimated_calories": 560,
+          "protein_g": 38.0,
+          "carbs_g": 45.0,
+          "fat_g": 20.0,
+          "fiber_g": 3.0,
+          "serving_size": "1 serving"
+        }
+      },
+      "nutrition_report": {
+        "is_approved": false,
+        "issues": [
+          "Total calories exceed target by more than 15%",
+          "Protein is below 90% of target",
+          "Carbs are below target by more than 20%",
+          "Fat exceeds target by more than 25%",
+          "Fiber is significantly below target"
+        ],
+        "revision_instructions": "Reduce total calorie intake to be within 15% of the target. Increase protein content to meet at least 90% of the target. Adjust carbohydrate intake to be within 20% of the target. Reduce fat intake to be within 25% of the target. Increase fiber content to meet the target.",
+        "dietician_notes": "The current meal plan exceeds the caloric and fat targets while falling short on protein, carbs, and fiber. Adjustments are needed to ensure the plan aligns with the nutritional goals.",
+        "total_calories": 2487,
+        "target_calories": 2200,
+        "total_protein_g": 114.0,
+        "target_protein_g": 120,
+        "total_carbs_g": 227.0,
+        "target_carbs_g": 250,
+        "total_fat_g": 120.0,
+        "target_fat_g": 70,
+        "total_fiber_g": 23.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "user_id": "user-001",
+  "name": "Harsh",
+  "age": 30,
+  "weight_kg": 75,
+  "height_cm": 175,
+  "activity_level": "moderately_active",
+  "dietary_preference": "non_vegetarian",
+  "allergies": [],
+  "health_goals": ["maintain_weight", "build_muscle"],
+  "cuisine_preferences": ["north_indian", "punjabi", "south_indian", "coastal"],
+  "disliked_ingredients": [],
+  "nutrition_targets": {
+    "calories": 2200,
+    "protein_g": 120,
+    "carbs_g": 250,
+    "fat_g": 70,
+    "fiber_g": 30
+  },
+  "meal_schedule": {
+    "breakfast_time": "08:00",
+    "post_breakfast_time": "10:30",
+    "lunch_time": "13:00",
+    "evening_snack_time": "17:00",
+    "dinner_time": "20:00"
+  },
+  "notification_channel": "telegram",
+  "telegram_chat_id": null,
+  "notes": "Prefers home-cooked style. Avoid very oily preparations. Likes variety — no same dish two days in a row."
+}

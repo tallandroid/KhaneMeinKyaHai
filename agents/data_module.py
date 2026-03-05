@@ -1,9 +1,11 @@
 """
 Data Module — single interface for all data sources:
-  - Stub recipe dataset (primary)
-  - ChromaDB RAG (optional, falls back to stub when unavailable)
+  - Curated recipe dataset (primary, archetype-tagged)
+  - Stub recipe dataset (supplementary)
+  - ChromaDB RAG (optional, falls back to curated+stub when unavailable)
   - User profile
   - Agentic memory (JSON persistence for past meals)
+  - Archetype registry
 """
 
 import json
@@ -14,12 +16,23 @@ from pathlib import Path
 from typing import Any
 
 from data.stub_recipes import STUB_RECIPES, get_recipes_by_meal_type, search_recipes as stub_search
+from data.archetypes import ARCHETYPES, get_archetype, list_archetypes
+from models.archetype import Archetype
 
 logger = logging.getLogger(__name__)
 
 MEMORY_FILE = Path(__file__).parent.parent / "data" / "memory" / "meal_history.json"
 PROFILE_FILE = Path(__file__).parent.parent / "data" / "user_profile.json"
 RECIPE_BOOK_FILE = Path(__file__).parent.parent / "data" / "recipe_book_recipes.json"
+
+# Re-export archetype helpers so callers only need to import from data_module
+__all__ = [
+    "get_user_profile", "get_past_meals", "get_recently_used_recipes",
+    "fetch_candidate_recipes", "save_meal_plan",
+    "format_candidates_for_prompt", "format_past_meals_for_prompt",
+    "get_archetype_for_user", "filter_recipes_by_archetype",
+    "get_archetype", "list_archetypes",
+]
 
 MEAL_TYPES = ["breakfast", "post_breakfast", "lunch", "evening_snack", "dinner"]
 
@@ -58,8 +71,19 @@ def _load_recipe_book() -> list[dict]:
 # Eagerly load at import time (cheap — single JSON file read)
 RECIPE_BOOK_RECIPES: list[dict] = _load_recipe_book()
 
-# Combined pool: recipe book first (real data), stub as fill-in
-_ALL_RECIPES: list[dict] = RECIPE_BOOK_RECIPES + STUB_RECIPES
+# Load curated recipes (archetype-tagged, veg + non-veg, ~80 entries)
+def _load_curated_recipes() -> list[dict]:
+    try:
+        from data.curated_recipes import CURATED_RECIPES
+        return CURATED_RECIPES
+    except ImportError:
+        logger.debug("curated_recipes.py not yet available — skipping.")
+        return []
+
+CURATED_RECIPES: list[dict] = _load_curated_recipes()
+
+# Combined pool: curated first (archetype-tagged), then recipe book, stub as fill-in
+_ALL_RECIPES: list[dict] = CURATED_RECIPES + RECIPE_BOOK_RECIPES + STUB_RECIPES
 
 
 def _get_recipes_by_slot(slot: str) -> list[dict]:
@@ -123,6 +147,74 @@ def _rag_search(query: str, meal_type: str, limit: int) -> list[dict]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Archetype helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def get_archetype_for_user(user_profile: dict) -> Archetype | None:
+    """
+    Resolve the archetype for a user profile.
+
+    Looks up ``user_profile['archetype_id']`` in the archetype registry.
+    Returns None if the field is absent or the ID is unrecognised (graceful
+    degradation — callers should handle None and fall back to unfiltered recipes).
+    """
+    archetype_id = user_profile.get("archetype_id")
+    if not archetype_id:
+        return None
+    try:
+        return get_archetype(archetype_id)
+    except KeyError:
+        logger.warning(f"Unknown archetype_id '{archetype_id}' in user profile — ignoring.")
+        return None
+
+
+def filter_recipes_by_archetype(
+    recipes: list[dict],
+    archetype: Archetype,
+) -> list[dict]:
+    """
+    Filter and sort a recipe list for archetype compatibility.
+
+    Rules (in priority order):
+      1. EXCLUDE  — recipe's ``avoid_for`` contains this archetype's ID (safety-critical)
+      2. INCLUDE  — recipe's ``diet_type`` is compatible with the archetype's dietary preference
+           - non_vegetarian archetype: all diet types are acceptable
+           - vegetarian archetype: veg + vegan + jain + sattvic only (no non_veg)
+           - vegan archetype: vegan only
+      3. SORT     — recipes explicitly listed in ``suitable_for`` come first
+
+    Recipes without the new ``diet_type`` / ``avoid_for`` / ``suitable_for`` fields
+    (e.g., legacy stub recipes) are treated as neutral and kept as-is.
+
+    Returns the filtered list with explicitly suitable recipes sorted first.
+    """
+    archetype_id = archetype.archetype_id
+    pref = archetype.dietary_preference  # "non_vegetarian" | "vegetarian" | "vegan"
+
+    filtered: list[dict] = []
+    for r in recipes:
+        # 1. Hard exclusion — safety-critical (e.g., raw papaya for pregnant)
+        if archetype_id in r.get("avoid_for", []):
+            continue
+
+        # 2. Dietary preference filter (only applies when diet_type field is present)
+        diet_type = r.get("diet_type")
+        if diet_type:
+            if pref == "vegan" and diet_type not in ("vegan",):
+                continue
+            if pref == "vegetarian" and diet_type == "non_veg":
+                continue
+            # non_vegetarian: accept all diet_types
+
+        filtered.append(r)
+
+    # 3. Sort: explicitly suitable first, then neutral
+    suitable = [r for r in filtered if archetype_id in r.get("suitable_for", [])]
+    neutral  = [r for r in filtered if archetype_id not in r.get("suitable_for", [])]
+    return suitable + neutral
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Public API — called by orchestrator nodes
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -167,11 +259,24 @@ def fetch_candidate_recipes(
     user_profile: dict,
     avoid_recipes: set[str] | None = None,
     candidates_per_slot: int = 4,
+    archetype_id: str | None = None,
 ) -> dict[str, list[dict]]:
     """
     Fetch candidate recipes for each meal slot.
-    Tries ChromaDB first; falls back to stub data.
-    Filters out recently used recipes where possible.
+
+    Priority:
+      1. ChromaDB RAG (if available)
+      2. Combined pool (curated + recipe book + stub), filtered by archetype
+         when ``archetype_id`` is provided.
+
+    The ``archetype_id`` parameter enables archetype-aware filtering:
+    - Excludes recipes flagged in ``avoid_for`` (safety-critical)
+    - Filters by dietary preference compatibility
+    - Sorts explicitly suitable recipes to the front
+
+    Existing callers that omit ``archetype_id`` are unaffected (default None).
+    The archetype can also be resolved automatically from ``user_profile['archetype_id']``
+    when ``archetype_id`` is not explicitly supplied.
     """
     avoid = avoid_recipes or set()
     candidates: dict[str, list[dict]] = {}
@@ -179,8 +284,18 @@ def fetch_candidate_recipes(
     cuisine_prefs = user_profile.get("cuisine_preferences", [])
     query_suffix = " ".join(cuisine_prefs[:2]) if cuisine_prefs else "indian"
 
+    # Resolve archetype — explicit param wins; fall back to profile
+    resolved_id = archetype_id or user_profile.get("archetype_id")
+    archetype: Archetype | None = None
+    if resolved_id:
+        try:
+            archetype = get_archetype(resolved_id)
+        except KeyError:
+            logger.warning(f"Unknown archetype '{resolved_id}' — proceeding without archetype filter.")
+
     for slot in MEAL_TYPES:
-        query = f"{slot} {query_suffix} non vegetarian"
+        diet_label = "non vegetarian" if not archetype or archetype.dietary_preference == "non_vegetarian" else "vegetarian"
+        query = f"{slot} {query_suffix} {diet_label}"
 
         # Try RAG first
         rag_results = _rag_search(query, slot, limit=candidates_per_slot + 3)
@@ -188,11 +303,15 @@ def fetch_candidate_recipes(
             candidates[slot] = rag_results[:candidates_per_slot]
             continue
 
-        # Fall back to combined pool (recipe book + stub data)
+        # Fall back to combined pool (curated + recipe book + stub)
         slot_recipes = _get_recipes_by_slot(slot)
         if not slot_recipes:
-            # ultimate fallback to stub-only helper
             slot_recipes = get_recipes_by_meal_type(slot)
+
+        # Apply archetype filter if available
+        if archetype:
+            slot_recipes = filter_recipes_by_archetype(slot_recipes, archetype)
+
         # Filter recently used, keeping at least candidates_per_slot
         fresh = [r for r in slot_recipes if r["recipe_name"].lower() not in avoid]
         if len(fresh) < candidates_per_slot:

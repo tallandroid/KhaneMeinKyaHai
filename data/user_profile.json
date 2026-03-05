@@ -1,6 +1,7 @@
 {
   "user_id": "user-001",
   "name": "Harsh",
+  "archetype_id": "adult_male_muscle_gain",
   "age": 30,
   "weight_kg": 75,
   "height_cm": 175,

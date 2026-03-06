@@ -11,9 +11,10 @@ Max 2 revision cycles before force-approving (to avoid infinite loops).
 import json
 import logging
 import re
-from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+
+from agents.llm_client import chat as llm_chat
 
 logger = logging.getLogger(__name__)
 
@@ -60,24 +61,6 @@ MEAL PLAN DETAIL:
 
 Review this plan and respond with your JSON assessment now."""
 
-
-def _get_llm():
-    import os
-    from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
-
-    hf_token = os.getenv("HUGGINGFACE_API_KEY")
-    if not hf_token:
-        raise ValueError("HUGGINGFACE_API_KEY environment variable not set.")
-
-    endpoint = HuggingFaceEndpoint(
-        repo_id=os.getenv("LLM_MODEL", "Qwen/Qwen2.5-72B-Instruct"),
-        huggingfacehub_api_token=hf_token,
-        task="text-generation",
-        max_new_tokens=1024,
-        temperature=0.3,
-        do_sample=True,
-    )
-    return ChatHuggingFace(llm=endpoint, verbose=False)
 
 
 def _extract_json(text: str) -> dict:
@@ -167,12 +150,11 @@ def run_dietician(state: dict) -> dict:
         meal_plan_detail=_format_plan_detail(meal_plan),
     )
 
-    llm = _get_llm()
     messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=user_msg)]
 
     logger.info("Dietician: calling LLM for nutritional review...")
-    response = llm.invoke(messages)
-    assessment = _extract_json(response.content)
+    raw_text = llm_chat(messages, max_new_tokens=1024, temperature=0.3, agent_name="dietician")
+    assessment = _extract_json(raw_text)
 
     is_approved = assessment.get("approved", False)
     issues = assessment.get("issues", [])

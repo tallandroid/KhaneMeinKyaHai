@@ -14,6 +14,8 @@ import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from agents.llm_client import chat as llm_chat
+
 logger = logging.getLogger(__name__)
 
 # Per-slot calorie guidance given to the LLM
@@ -120,25 +122,6 @@ CANDIDATE RECIPES:
 {revision_note}Build a multi-course daily meal plan and return the JSON now."""
 
 
-def _get_llm():
-    """Initialise the Qwen 2.5 LLM via HuggingFace Inference API."""
-    import os
-    from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
-
-    hf_token = os.getenv("HUGGINGFACE_API_KEY")
-    if not hf_token:
-        raise ValueError("HUGGINGFACE_API_KEY environment variable not set.")
-
-    endpoint = HuggingFaceEndpoint(
-        repo_id=os.getenv("LLM_MODEL", "Qwen/Qwen2.5-72B-Instruct"),
-        huggingfacehub_api_token=hf_token,
-        task="text-generation",
-        max_new_tokens=3000,
-        temperature=0.6,
-        do_sample=True,
-    )
-    return ChatHuggingFace(llm=endpoint, verbose=False)
-
 
 def _extract_json(text: str) -> dict:
     """Robustly extract the first JSON object from LLM text output."""
@@ -241,12 +224,9 @@ def run_brain(state: dict) -> dict:
         revision_note=revision_note,
     )
 
-    llm = _get_llm()
     messages = [SystemMessage(content=system_msg), HumanMessage(content=user_msg)]
 
-    logger.info("Brain: calling LLM...")
-    response = llm.invoke(messages)
-    raw_text = response.content
+    raw_text = llm_chat(messages, max_new_tokens=3000, temperature=0.6, agent_name="brain")
 
     logger.debug(f"Brain raw output:\n{raw_text[:800]}")
 

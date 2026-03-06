@@ -82,12 +82,22 @@ class DailyMealPlan(BaseModel):
 
 
 class NutritionTargets(BaseModel):
-    """Daily macro targets for a user."""
+    """Daily macro and micronutrient targets for a user.
+
+    Macro fields are validated by the Dietician agent.
+    Micronutrient fields (iron_mg, calcium_mg, vitamin_d_iu, folate_mcg) are
+    optional and default to 0.0 — used by archetype logic, not Dietician validation.
+    """
     calories: int = 2200
     protein_g: float = 120.0
     carbs_g: float = 250.0
     fat_g: float = 70.0
     fiber_g: float = 30.0
+    # Micronutrients — optional, ICMR-NIN 2020 critical markers
+    iron_mg: float = 0.0
+    calcium_mg: float = 0.0
+    vitamin_d_iu: float = 0.0
+    folate_mcg: float = 0.0
 
 
 class NutritionReport(BaseModel):

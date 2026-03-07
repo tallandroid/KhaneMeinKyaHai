@@ -6,6 +6,13 @@ Data Module — single interface for all data sources:
   - User profile
   - Agentic memory (JSON persistence for past meals)
   - Archetype registry
+  - Supabase recipe affinity scores (optional, falls back gracefully)
+
+Optimizations:
+  - Expanded candidate pool: 8 candidates per slot (up from 4-5) for more variety
+  - Protein-density sorting: protein-critical slots get high-protein candidates first
+  - Slot failure pattern tracking: historically-failing slots get extra candidates
+  - Affinity-aware sorting: Supabase recipe ratings boost/demote candidates
 """
 
 import json
@@ -25,22 +32,24 @@ MEMORY_FILE = Path(__file__).parent.parent / "data" / "memory" / "meal_history.j
 PROFILE_FILE = Path(__file__).parent.parent / "data" / "user_profile.json"
 RECIPE_BOOK_FILE = Path(__file__).parent.parent / "data" / "recipe_book_recipes.json"
 
-# Re-export archetype helpers so callers only need to import from data_module
 __all__ = [
     "get_user_profile", "get_past_meals", "get_recently_used_recipes",
     "fetch_candidate_recipes", "save_meal_plan",
     "format_candidates_for_prompt", "format_past_meals_for_prompt",
     "get_archetype_for_user", "filter_recipes_by_archetype",
     "get_archetype", "list_archetypes",
+    "get_slot_failure_history",
 ]
 
 MEAL_TYPES = ["breakfast", "post_breakfast", "lunch", "evening_snack", "dinner"]
 
-# Map PDF-extracted meal_types that don't match the 5 slots to the closest slot
+# Protein-critical slots — sorted by protein density (high-protein first)
+_PROTEIN_CRITICAL_SLOTS = {"breakfast", "lunch", "dinner"}
+
 _MEAL_TYPE_REMAP = {
     "beverage": "post_breakfast",
     "dessert": "evening_snack",
-    "lunch": "lunch",   # also covers dinner in the PDF
+    "lunch": "lunch",
 }
 
 
@@ -53,25 +62,20 @@ def _load_recipe_book() -> list[dict]:
 
     normalized = []
     for r in raw:
-        # Remap meal_type to one of the 5 slots
         mt = r.get("meal_type", "lunch")
         r["meal_type"] = _MEAL_TYPE_REMAP.get(mt, mt)
-
-        # Replace null macros with 0.0 so the Brain can reason about them
         for field in ("protein_g", "carbs_g", "fat_g", "fiber_g"):
             if r.get(field) is None:
                 r[field] = 0.0
-
         normalized.append(r)
 
     logger.debug(f"Loaded {len(normalized)} recipes from recipe book.")
     return normalized
 
 
-# Eagerly load at import time (cheap — single JSON file read)
 RECIPE_BOOK_RECIPES: list[dict] = _load_recipe_book()
 
-# Load curated recipes (archetype-tagged, veg + non-veg, ~80 entries)
+
 def _load_curated_recipes() -> list[dict]:
     try:
         from data.curated_recipes import CURATED_RECIPES
@@ -80,14 +84,12 @@ def _load_curated_recipes() -> list[dict]:
         logger.debug("curated_recipes.py not yet available — skipping.")
         return []
 
-CURATED_RECIPES: list[dict] = _load_curated_recipes()
 
-# Combined pool: curated first (archetype-tagged), then recipe book, stub as fill-in
+CURATED_RECIPES: list[dict] = _load_curated_recipes()
 _ALL_RECIPES: list[dict] = CURATED_RECIPES + RECIPE_BOOK_RECIPES + STUB_RECIPES
 
 
 def _get_recipes_by_slot(slot: str) -> list[dict]:
-    """Return all recipes from the combined pool that match a meal slot."""
     return [r for r in _ALL_RECIPES if r.get("meal_type") == slot]
 
 
@@ -118,7 +120,6 @@ def _rag_search(query: str, meal_type: str, limit: int) -> list[dict]:
         from src.services.embedding_service import EmbeddingService
 
         embedding_service = EmbeddingService()
-        # EmbeddingService.initialize() is async, call sync alternative
         embedding = embedding_service.generate_embedding(f"{query} {meal_type}")
 
         import asyncio
@@ -128,7 +129,6 @@ def _rag_search(query: str, meal_type: str, limit: int) -> list[dict]:
             await db_service.initialize()
             filters = {}
             if meal_type:
-                # Normalise: post_breakfast -> snack for legacy data
                 mapped = meal_type if meal_type != "post_breakfast" else "snack"
                 filters["meal_type"] = mapped
             return await db_service.search_similar_recipes(
@@ -146,18 +146,64 @@ def _rag_search(query: str, meal_type: str, limit: int) -> list[dict]:
     return []
 
 
+def _protein_density(recipe: dict) -> float:
+    """Protein per 100 kcal — higher is better for protein-critical slots."""
+    cal = recipe.get("estimated_calories", 0)
+    if cal <= 0:
+        return 0.0
+    return recipe.get("protein_g", 0.0) / cal * 100
+
+
+def _get_affinity_scores(recipe_names: list[str]) -> dict[str, float]:
+    """
+    Fetch recipe affinity scores from Supabase.
+    Returns a dict of {recipe_name: score (0.0-1.0)}.
+    Falls back gracefully to empty dict (neutral scoring) if Supabase is unavailable.
+    """
+    if not recipe_names:
+        return {}
+    try:
+        from feedback.supabase_ratings import get_affinity_scores
+        return get_affinity_scores(recipe_names)
+    except Exception as exc:
+        logger.debug(f"Supabase affinity scores unavailable: {exc}")
+        return {}
+
+
+def _sort_by_affinity_and_protein(
+    recipes: list[dict],
+    slot: str,
+    affinity_scores: dict[str, float],
+) -> list[dict]:
+    """
+    Sort recipes for a slot by a combined score:
+      - For protein-critical slots: 60% protein density + 40% affinity score
+      - For other slots: 30% protein density + 70% affinity score
+    Recipes with affinity < 0.3 are demoted to the end.
+    """
+    demoted = [r for r in recipes if affinity_scores.get(r.get("recipe_name", ""), 0.5) < 0.3]
+    normal = [r for r in recipes if r not in demoted]
+
+    def _score(r: dict) -> float:
+        name = r.get("recipe_name", "")
+        affinity = affinity_scores.get(name, 0.5)  # neutral default
+        protein_d = _protein_density(r)
+        # Normalise protein density roughly (0-5 range → 0-1)
+        protein_norm = min(protein_d / 5.0, 1.0)
+        if slot in _PROTEIN_CRITICAL_SLOTS:
+            return 0.6 * protein_norm + 0.4 * affinity
+        return 0.3 * protein_norm + 0.7 * affinity
+
+    normal.sort(key=_score, reverse=True)
+    demoted.sort(key=_score, reverse=True)
+    return normal + demoted
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Archetype helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_archetype_for_user(user_profile: dict) -> Archetype | None:
-    """
-    Resolve the archetype for a user profile.
-
-    Looks up ``user_profile['archetype_id']`` in the archetype registry.
-    Returns None if the field is absent or the ID is unrecognised (graceful
-    degradation — callers should handle None and fall back to unfiltered recipes).
-    """
     archetype_id = user_profile.get("archetype_id")
     if not archetype_id:
         return None
@@ -172,46 +218,42 @@ def filter_recipes_by_archetype(
     recipes: list[dict],
     archetype: Archetype,
 ) -> list[dict]:
-    """
-    Filter and sort a recipe list for archetype compatibility.
-
-    Rules (in priority order):
-      1. EXCLUDE  — recipe's ``avoid_for`` contains this archetype's ID (safety-critical)
-      2. INCLUDE  — recipe's ``diet_type`` is compatible with the archetype's dietary preference
-           - non_vegetarian archetype: all diet types are acceptable
-           - vegetarian archetype: veg + vegan + jain + sattvic only (no non_veg)
-           - vegan archetype: vegan only
-      3. SORT     — recipes explicitly listed in ``suitable_for`` come first
-
-    Recipes without the new ``diet_type`` / ``avoid_for`` / ``suitable_for`` fields
-    (e.g., legacy stub recipes) are treated as neutral and kept as-is.
-
-    Returns the filtered list with explicitly suitable recipes sorted first.
-    """
     archetype_id = archetype.archetype_id
-    pref = archetype.dietary_preference  # "non_vegetarian" | "vegetarian" | "vegan"
+    pref = archetype.dietary_preference
 
     filtered: list[dict] = []
     for r in recipes:
-        # 1. Hard exclusion — safety-critical (e.g., raw papaya for pregnant)
         if archetype_id in r.get("avoid_for", []):
             continue
-
-        # 2. Dietary preference filter (only applies when diet_type field is present)
         diet_type = r.get("diet_type")
         if diet_type:
             if pref == "vegan" and diet_type not in ("vegan",):
                 continue
             if pref == "vegetarian" and diet_type == "non_veg":
                 continue
-            # non_vegetarian: accept all diet_types
-
         filtered.append(r)
 
-    # 3. Sort: explicitly suitable first, then neutral
     suitable = [r for r in filtered if archetype_id in r.get("suitable_for", [])]
-    neutral  = [r for r in filtered if archetype_id not in r.get("suitable_for", [])]
+    neutral = [r for r in filtered if archetype_id not in r.get("suitable_for", [])]
     return suitable + neutral
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slot failure history
+# ─────────────────────────────────────────────────────────────────────────────
+
+def get_slot_failure_history(days: int = 7) -> dict[str, int]:
+    """
+    Return how many times each slot has failed Dietician validation in the last N days.
+    Slots that fail frequently get extra candidates in fetch_candidate_recipes.
+    """
+    past = get_past_meals(days=days)
+    failure_counts: dict[str, int] = {slot: 0 for slot in MEAL_TYPES}
+    for entry in past:
+        for slot in entry.get("nutrition_report", {}).get("failed_slots", []):
+            if slot in failure_counts:
+                failure_counts[slot] += 1
+    return failure_counts
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -219,13 +261,11 @@ def filter_recipes_by_archetype(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_user_profile() -> dict:
-    """Return the stubbed user profile."""
     with open(PROFILE_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
 def get_past_meals(days: int = 7) -> list[dict]:
-    """Return the last N days of meal plans from agentic memory."""
     memory = _load_memory()
     cutoff = (datetime.today() - timedelta(days=days)).strftime("%Y-%m-%d")
     recent = [m for m in memory["meals"] if m.get("date", "") >= cutoff]
@@ -233,23 +273,19 @@ def get_past_meals(days: int = 7) -> list[dict]:
 
 
 def get_recently_used_recipes(days: int = 3) -> set[str]:
-    """Return set of individual course names used in the last N days — avoid repetition."""
     past = get_past_meals(days=days)
     used: set[str] = set()
     for day in past:
         plan = day.get("plan", {})
         for slot in MEAL_TYPES:
             slot_data = plan.get(slot, {})
-            # Multi-course: each course is tracked individually
             for course in slot_data.get("courses", []):
                 name = course.get("recipe_name", "")
                 if name:
                     used.add(name.lower())
-            # Single-course fallback (old format or single dish)
             if not slot_data.get("courses"):
                 name = slot_data.get("recipe_name", "")
                 if name:
-                    # Combined names like "Dish A + Dish B" — split and track each
                     for part in name.split(" + "):
                         used.add(part.strip().lower())
     return used
@@ -258,33 +294,30 @@ def get_recently_used_recipes(days: int = 3) -> set[str]:
 def fetch_candidate_recipes(
     user_profile: dict,
     avoid_recipes: set[str] | None = None,
-    candidates_per_slot: int = 4,
+    candidates_per_slot: int = 8,
     archetype_id: str | None = None,
+    failure_history: dict[str, int] | None = None,
 ) -> dict[str, list[dict]]:
     """
     Fetch candidate recipes for each meal slot.
 
+    Changes from baseline:
+    - Default candidates_per_slot raised to 8 (was 4-5) for more variety.
+    - Slots with ≥3 failures in the last 7 days get 3 extra candidates.
+    - Candidates sorted by combined protein-density + Supabase affinity score.
+    - Protein-critical slots (breakfast, lunch, dinner) prioritise protein density.
+
     Priority:
       1. ChromaDB RAG (if available)
-      2. Combined pool (curated + recipe book + stub), filtered by archetype
-         when ``archetype_id`` is provided.
-
-    The ``archetype_id`` parameter enables archetype-aware filtering:
-    - Excludes recipes flagged in ``avoid_for`` (safety-critical)
-    - Filters by dietary preference compatibility
-    - Sorts explicitly suitable recipes to the front
-
-    Existing callers that omit ``archetype_id`` are unaffected (default None).
-    The archetype can also be resolved automatically from ``user_profile['archetype_id']``
-    when ``archetype_id`` is not explicitly supplied.
+      2. Combined pool (curated + recipe book + stub), filtered by archetype.
     """
     avoid = avoid_recipes or set()
     candidates: dict[str, list[dict]] = {}
+    fh = failure_history or {}
 
     cuisine_prefs = user_profile.get("cuisine_preferences", [])
     query_suffix = " ".join(cuisine_prefs[:2]) if cuisine_prefs else "indian"
 
-    # Resolve archetype — explicit param wins; fall back to profile
     resolved_id = archetype_id or user_profile.get("archetype_id")
     archetype: Archetype | None = None
     if resolved_id:
@@ -293,47 +326,69 @@ def fetch_candidate_recipes(
         except KeyError:
             logger.warning(f"Unknown archetype '{resolved_id}' — proceeding without archetype filter.")
 
+    # Collect all candidate recipe names for batch affinity lookup
+    all_recipe_names: list[str] = [r.get("recipe_name", "") for r in _ALL_RECIPES]
+    affinity_scores = _get_affinity_scores(all_recipe_names)
+
     for slot in MEAL_TYPES:
-        diet_label = "non vegetarian" if not archetype or archetype.dietary_preference == "non_vegetarian" else "vegetarian"
+        # Slots that frequently fail get extra candidates
+        slot_failures = fh.get(slot, 0)
+        extra = 3 if slot_failures >= 3 else (1 if slot_failures >= 1 else 0)
+        n = candidates_per_slot + extra
+
+        diet_label = (
+            "non vegetarian"
+            if not archetype or archetype.dietary_preference == "non_vegetarian"
+            else "vegetarian"
+        )
         query = f"{slot} {query_suffix} {diet_label}"
 
-        # Try RAG first
-        rag_results = _rag_search(query, slot, limit=candidates_per_slot + 3)
+        rag_results = _rag_search(query, slot, limit=n + 3)
         if rag_results:
-            candidates[slot] = rag_results[:candidates_per_slot]
+            sorted_rag = _sort_by_affinity_and_protein(rag_results, slot, affinity_scores)
+            candidates[slot] = sorted_rag[:n]
             continue
 
-        # Fall back to combined pool (curated + recipe book + stub)
         slot_recipes = _get_recipes_by_slot(slot)
         if not slot_recipes:
             slot_recipes = get_recipes_by_meal_type(slot)
 
-        # Apply archetype filter if available
         if archetype:
             slot_recipes = filter_recipes_by_archetype(slot_recipes, archetype)
 
-        # Filter recently used, keeping at least candidates_per_slot
         fresh = [r for r in slot_recipes if r["recipe_name"].lower() not in avoid]
-        if len(fresh) < candidates_per_slot:
+        if len(fresh) < n:
             fresh = slot_recipes  # reset if not enough fresh options
-        candidates[slot] = fresh[:candidates_per_slot]
+
+        sorted_fresh = _sort_by_affinity_and_protein(fresh, slot, affinity_scores)
+        candidates[slot] = sorted_fresh[:n]
 
     return candidates
 
 
-def save_meal_plan(date: str, plan: dict, nutrition_report: dict | None = None) -> None:
-    """Persist today's meal plan to agentic memory."""
+def save_meal_plan(
+    date: str,
+    plan: dict,
+    nutrition_report: dict | None = None,
+    revision_count: int = 0,
+    failed_slots: list[str] | None = None,
+) -> None:
+    """Persist today's meal plan to agentic memory, including failure metadata."""
     memory = _load_memory()
-    # Remove existing entry for same date if any
     memory["meals"] = [m for m in memory["meals"] if m.get("date") != date]
-    entry = {"date": date, "plan": plan}
+    entry: dict[str, Any] = {"date": date, "plan": plan}
     if nutrition_report:
         entry["nutrition_report"] = nutrition_report
+    # Persist optimization metadata for slot failure pattern learning
+    entry["revision_count"] = revision_count
+    if failed_slots is not None:
+        # Write into nutrition_report so get_slot_failure_history() can read it
+        if "nutrition_report" in entry:
+            entry["nutrition_report"]["failed_slots"] = failed_slots
     memory["meals"].append(entry)
-    # Keep only last 30 days
     memory["meals"] = sorted(memory["meals"], key=lambda x: x["date"], reverse=True)[:30]
     _save_memory(memory)
-    logger.info(f"Saved meal plan for {date} to memory.")
+    logger.info(f"Saved meal plan for {date} to memory (revision_count={revision_count}).")
 
 
 def format_candidates_for_prompt(candidates: dict[str, list[dict]]) -> str:
@@ -352,13 +407,16 @@ def format_candidates_for_prompt(candidates: dict[str, list[dict]]) -> str:
 
 
 def format_past_meals_for_prompt(past_meals: list[dict]) -> str:
-    """Render past meals into a human-readable string to avoid repetition."""
     if not past_meals:
         return "No previous meals recorded."
     lines = []
     for entry in past_meals[:5]:
         date = entry.get("date", "unknown")
         plan = entry.get("plan", {})
-        dishes = [plan.get(slot, {}).get("recipe_name", "") for slot in MEAL_TYPES if plan.get(slot, {}).get("recipe_name")]
+        dishes = [
+            plan.get(slot, {}).get("recipe_name", "")
+            for slot in MEAL_TYPES
+            if plan.get(slot, {}).get("recipe_name")
+        ]
         lines.append(f"  {date}: {' | '.join(dishes)}")
     return "\n".join(lines)

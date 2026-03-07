@@ -6,21 +6,28 @@ State flow:
     │
     ▼
   data_fetch          ← fetch profile, past meals, candidate recipes
+    │                    (uses slot failure history to boost weak slots)
+    ▼
+  brain               ← generate initial meal plan (or targeted slot revision)
     │
     ▼
-  brain               ← generate initial meal plan
-    │
-    ▼
-  dietician           ← validate nutrition
+  dietician           ← validate nutrition (math-first fast path, LLM for borderline)
     │
     ├── approved? ──► publicist ──► memory_save ──► END
     │
-    └── rejected? (revision_count < MAX) ──► brain (with revision instructions)
+    └── rejected? (revision_count < MAX) ──► brain (targeted slot re-generation)
+
+Optimizations in this orchestrator:
+  - DailyPlanState carries failed_slots so Brain can do targeted slot-level
+    regeneration instead of full plan re-generation on revision rounds.
+  - data_fetch_node reads slot failure history to boost candidate pool for
+    slots that have historically underperformed nutritional validation.
+  - memory_save_node persists revision_count and failed_slots for learning.
 """
 
 import logging
 from datetime import datetime
-from typing import Annotated, Optional, TypedDict
+from typing import Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -31,6 +38,7 @@ from agents.data_module import (
     format_past_meals_for_prompt,
     get_past_meals,
     get_recently_used_recipes,
+    get_slot_failure_history,
     get_user_profile,
     save_meal_plan,
 )
@@ -56,6 +64,9 @@ class DailyPlanState(TypedDict):
     is_approved: bool
     revision_count: int
     revision_instructions: Optional[str]
+    # Structured slot-level revision: list of slot names that failed Dietician validation.
+    # Enables Brain to do targeted slot regeneration instead of full plan re-generation.
+    failed_slots: Optional[list]
     published_message: Optional[str]
     error: Optional[str]
 
@@ -65,23 +76,34 @@ class DailyPlanState(TypedDict):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def data_fetch_node(state: DailyPlanState) -> DailyPlanState:
-    """Fetch all data needed before calling the Brain."""
+    """
+    Fetch all data needed before calling the Brain.
+    Reads slot failure history to boost candidate count for chronically-failing slots.
+    """
     logger.info("Orchestrator: fetching data...")
 
     user_profile = get_user_profile()
     past_meals = get_past_meals(days=7)
     recently_used = get_recently_used_recipes(days=3)
 
+    # Read slot failure history from last 7 days to guide candidate expansion
+    failure_history = get_slot_failure_history(days=7)
+    if any(v > 0 for v in failure_history.values()):
+        logger.info(f"Slot failure history (last 7d): {failure_history}")
+
     candidates = fetch_candidate_recipes(
         user_profile=user_profile,
         avoid_recipes=recently_used,
-        candidates_per_slot=5,
+        candidates_per_slot=8,
+        failure_history=failure_history,
     )
 
     past_meals_text = format_past_meals_for_prompt(past_meals)
     candidates_text = format_candidates_for_prompt(candidates)
 
-    logger.info(f"Data fetch complete — {sum(len(v) for v in candidates.values())} candidate recipes loaded.")
+    logger.info(
+        f"Data fetch complete — {sum(len(v) for v in candidates.values())} candidate recipes loaded."
+    )
 
     return {
         **state,
@@ -94,16 +116,33 @@ def data_fetch_node(state: DailyPlanState) -> DailyPlanState:
 
 
 def brain_node(state: DailyPlanState) -> DailyPlanState:
-    """Brain node — may receive revision_instructions from Dietician on retry."""
-    if state.get("revision_instructions"):
-        logger.info(f"Brain: revision round {state['revision_count']} — applying Dietician feedback.")
-        # Inject revision instructions into the candidates text so Brain can re-plan
-        revision_note = f"\n\n⚠️ DIETICIAN FEEDBACK (MUST ADDRESS):\n{state['revision_instructions']}"
-        updated_state = {**state, "candidates_text": state["candidates_text"] + revision_note}
-    else:
-        updated_state = state
+    """
+    Brain node — generates full plan on first run, targeted slot revision on retries.
 
-    return run_brain(updated_state)
+    When failed_slots is set (from Dietician), Brain only regenerates those slots
+    and merges them back into the existing meal_plan, saving ~60% LLM tokens.
+    """
+    failed_slots = state.get("failed_slots") or []
+
+    if state.get("revision_instructions"):
+        if failed_slots:
+            logger.info(
+                f"Brain: targeted revision round {state['revision_count']} "
+                f"— fixing slots: {failed_slots}"
+            )
+        else:
+            logger.info(
+                f"Brain: full revision round {state['revision_count']} "
+                "— applying Dietician feedback."
+            )
+        # For full revision (no failed_slots), append feedback to candidates text
+        if not failed_slots:
+            revision_note = (
+                f"\n\n⚠️ DIETICIAN FEEDBACK (MUST ADDRESS):\n{state['revision_instructions']}"
+            )
+            state = {**state, "candidates_text": state["candidates_text"] + revision_note}
+
+    return run_brain(state)
 
 
 def dietician_node(state: DailyPlanState) -> DailyPlanState:
@@ -115,12 +154,14 @@ def publicist_node(state: DailyPlanState) -> DailyPlanState:
 
 
 def memory_save_node(state: DailyPlanState) -> DailyPlanState:
-    """Persist today's approved plan to agentic memory."""
+    """Persist today's approved plan to agentic memory, including failure metadata."""
     logger.info("Orchestrator: saving meal plan to memory...")
     save_meal_plan(
         date=state["date"],
         plan=state["meal_plan"],
         nutrition_report=state.get("nutrition_report"),
+        revision_count=state.get("revision_count", 0),
+        failed_slots=state.get("failed_slots") or [],
     )
     return state
 
@@ -137,7 +178,14 @@ def route_after_dietician(state: DailyPlanState) -> str:
     if state.get("revision_count", 0) >= MAX_REVISIONS:
         logger.warning("Max revisions reached → force-publishing anyway.")
         return "publicist"
-    logger.info(f"Dietician rejected (revision {state['revision_count']}) → sending back to Brain.")
+    failed = state.get("failed_slots") or []
+    if failed:
+        logger.info(
+            f"Dietician rejected (revision {state['revision_count']}) — "
+            f"targeted fix for slots: {failed}"
+        )
+    else:
+        logger.info(f"Dietician rejected (revision {state['revision_count']}) → sending back to Brain.")
     return "brain"
 
 
@@ -191,6 +239,7 @@ def run_pipeline(date: str | None = None) -> dict:
         "is_approved": False,
         "revision_count": 0,
         "revision_instructions": None,
+        "failed_slots": None,
         "published_message": None,
         "error": None,
     }

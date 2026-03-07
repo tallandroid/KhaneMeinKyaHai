@@ -130,9 +130,9 @@ def run_publicist(state: dict) -> dict:
     print(message)
     print("=" * 50 + "\n")
 
-    # ── Telegram ─────────────────────────────────────────────────────
+    # ── Telegram (with inline feedback buttons) ───────────────────────
     from publishers.telegram_publisher import send_telegram_message
-    telegram_result = send_telegram_message(message, user_profile)
+    telegram_result = send_telegram_message(message, user_profile, date=date)
     logger.info(f"Telegram dispatch: {telegram_result}")
 
     # ── WhatsApp ─────────────────────────────────────────────────────
